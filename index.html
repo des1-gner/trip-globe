@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Europe Trip 2026 - 3D Globe</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #0a0a1a;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            overflow: hidden;
+            height: 100vh;
+        }
+        #globe-container {
+            width: 100%;
+            height: 100vh;
+            position: relative;
+        }
+        canvas { display: block; }
+
+        #sidebar {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(10, 10, 30, 0.85);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+            padding: 24px;
+            width: 320px;
+            max-height: calc(100vh - 40px);
+            overflow-y: auto;
+            z-index: 10;
+        }
+        #sidebar h1 {
+            font-size: 1.4rem;
+            margin-bottom: 4px;
+            background: linear-gradient(135deg, #60a5fa, #a78bfa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        #sidebar .subtitle {
+            font-size: 0.8rem;
+            color: rgba(255,255,255,0.4);
+            margin-bottom: 20px;
+        }
+        .leg {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            padding: 10px 0;
+            border-bottom: 1px solid rgba(255,255,255,0.06);
+            cursor: pointer;
+            transition: background 0.2s;
+            border-radius: 8px;
+            padding-left: 8px;
+            padding-right: 8px;
+        }
+        .leg:hover { background: rgba(255,255,255,0.05); }
+        .leg.active { background: rgba(96, 165, 250, 0.1); }
+        .leg-number {
+            min-width: 28px; height: 28px; border-radius: 50%;
+            background: rgba(96, 165, 250, 0.2);
+            border: 1px solid rgba(96, 165, 250, 0.4);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.75rem; font-weight: 600; color: #60a5fa;
+            flex-shrink: 0; margin-top: 2px;
+        }
+        .leg-info { flex: 1; }
+        .leg-route { font-size: 0.85rem; font-weight: 500; color: rgba(255,255,255,0.9); }
+        .leg-route .arrow { color: #60a5fa; margin: 0 4px; }
+        .leg-detail { font-size: 0.7rem; color: rgba(255,255,255,0.35); margin-top: 2px; }
+
+        #controls-hint {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            background: rgba(10, 10, 30, 0.7); backdrop-filter: blur(8px);
+            border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
+            padding: 10px 20px; font-size: 0.75rem; color: rgba(255,255,255,0.4); z-index: 10;
+        }
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 1rem; color: rgba(255,255,255,0.5); z-index: 20;
+        }
+    </style>
+</head>
+<body>
+    <div id="globe-container">
+        <div id="loading">Loading globe data...</div>
+        <div id="sidebar">
+            <h1>🌍 Europe Trip 2026</h1>
+            <p class="subtitle">Melbourne → Europe → Stockholm</p>
+            <div id="itinerary"></div>
+        </div>
+        <div id="controls-hint">
+            Drag to rotate · Scroll to zoom · Click a leg to focus
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+    <script>
+    (function() {
+        // ── City Data ──
+        const cities = {
+            'Melbourne':  { lat: -37.8136, lon: 144.9631 },
+            'Bangkok':    { lat: 13.7563,  lon: 100.5018 },
+            'Stockholm':  { lat: 59.3293,  lon: 18.0686 },
+            'Gdańsk':     { lat: 54.3520,  lon: 18.6466 },
+            'Kraków':     { lat: 50.0647,  lon: 19.9450 },
+            'Warsaw':     { lat: 52.2297,  lon: 21.0122 },
+            'Ljubljana':  { lat: 46.0569,  lon: 14.5058 },
+            'Sarajevo':   { lat: 43.8563,  lon: 18.4131 },
+            'London':     { lat: 51.5074,  lon: -0.1278 }
+        };
+
+        const legs = [
+            { from: 'Melbourne',  to: 'Bangkok',    type: 'flight' },
+            { from: 'Bangkok',    to: 'Stockholm',  type: 'flight' },
+            { from: 'Stockholm',  to: 'Gdańsk',     type: 'short' },
+            { from: 'Gdańsk',     to: 'Kraków',     type: 'train' },
+            { from: 'Kraków',     to: 'Warsaw',     type: 'train' },
+            { from: 'Warsaw',     to: 'Ljubljana',  type: 'train' },
+            { from: 'Ljubljana',  to: 'Sarajevo',   type: 'train' },
+            { from: 'Sarajevo',   to: 'London',     type: 'flight' },
+            { from: 'London',     to: 'Stockholm',  type: 'flight' }
+        ];
+
+        const typeLabels = { flight: '✈️ Flight', train: '🚂 Train/Bus', short: '✈️ Short flight' };
+
+        function haversine(lat1, lon1, lat2, lon2) {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+
+        // ── Build sidebar ──
+        const itineraryEl = document.getElementById('itinerary');
+        legs.forEach((leg, i) => {
+            const dist = Math.round(haversine(
+                cities[leg.from].lat, cities[leg.from].lon,
+                cities[leg.to].lat, cities[leg.to].lon
+            ));
+            const div = document.createElement('div');
+            div.className = 'leg';
+            div.dataset.index = i;
+            div.innerHTML = `
+                <div class="leg-number">${i + 1}</div>
+                <div class="leg-info">
+                    <div class="leg-route">${leg.from} <span class="arrow">→</span> ${leg.to}</div>
+                    <div class="leg-detail">${typeLabels[leg.type]} · ~${dist.toLocaleString()} km</div>
+                </div>`;
+            div.addEventListener('click', () => focusLeg(i));
+            itineraryEl.appendChild(div);
+        });
+
+        // ── Three.js Setup ──
+        const container = document.getElementById('globe-container');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 3.5);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        // ── Lighting ──
+        scene.add(new THREE.AmbientLight(0x404060, 1.5));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(5, 3, 5);
+        scene.add(dirLight);
+
+        // ── Globe (ocean) ──
+        const globeRadius = 1;
+        const globeGeom = new THREE.SphereGeometry(globeRadius, 64, 64);
+        const globeMat = new THREE.MeshPhongMaterial({
+            color: 0x0d1b3e,
+            emissive: 0x050d1f,
+            specular: 0x1a2a55,
+            shininess: 20,
+            transparent: true,
+            opacity: 0.97
+        });
+        const globe = new THREE.Mesh(globeGeom, globeMat);
+        scene.add(globe);
+
+        // ── Atmosphere glow ──
+        const atmosGeom = new THREE.SphereGeometry(globeRadius * 1.025, 64, 64);
+        const atmosMat = new THREE.MeshBasicMaterial({
+            color: 0x3366ff, transparent: true, opacity: 0.06, side: THREE.BackSide
+        });
+        scene.add(new THREE.Mesh(atmosGeom, atmosMat));
+
+        // ── Helper: lat/lon to 3D ──
+        function latLonToVec3(lat, lon, r) {
+            const phi = (90 - lat) * Math.PI / 180;
+            const theta = (lon + 180) * Math.PI / 180;
+            return new THREE.Vector3(
+                -r * Math.sin(phi) * Math.cos(theta),
+                r * Math.cos(phi),
+                r * Math.sin(phi) * Math.sin(theta)
+            );
+        }
+
+        // ── Groups that rotate together ──
+        const landGroup = new THREE.Group();
+        scene.add(landGroup);
+        const markerGroup = new THREE.Group();
+        scene.add(markerGroup);
+        const arcGroup = new THREE.Group();
+        scene.add(arcGroup);
+
+        // ── Load world land data and render continents ──
+        fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json')
+            .then(r => r.json())
+            .then(topology => {
+                const land = topojson.feature(topology, topology.objects.land);
+                const landR = globeRadius * 1.001;
+
+                // Draw filled land polygons using triangulated meshes
+                land.features.forEach(feature => {
+                    const geom = feature.geometry;
+                    const polygons = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+
+                    polygons.forEach(polygon => {
+                        // Draw outline for each ring
+                        polygon.forEach(ring => {
+                            const points = [];
+                            for (let i = 0; i < ring.length; i++) {
+                                const [lon, lat] = ring[i];
+                                points.push(latLonToVec3(lat, lon, landR));
+                            }
+                            const lineGeom = new THREE.BufferGeometry().setFromPoints(points);
+                            const lineMat = new THREE.LineBasicMaterial({
+                                color: 0x4a7a5a,
+                                transparent: true,
+                                opacity: 0.6
+                            });
+                            landGroup.add(new THREE.Line(lineGeom, lineMat));
+                        });
+
+                        // Fill land with a mesh - triangulate the outer ring
+                        const outerRing = polygon[0];
+                        if (outerRing.length < 4) return;
+
+                        // Simple ear-clipping triangulation for the polygon projected onto sphere
+                        const vertices = [];
+                        const indices = [];
+
+                        // Create vertices on the sphere
+                        for (let i = 0; i < outerRing.length - 1; i++) {
+                            const [lon, lat] = outerRing[i];
+                            const v = latLonToVec3(lat, lon, landR);
+                            vertices.push(v.x, v.y, v.z);
+                        }
+
+                        // Fan triangulation from first vertex (works well for convex-ish polygons)
+                        const n = outerRing.length - 1;
+                        for (let i = 1; i < n - 1; i++) {
+                            indices.push(0, i, i + 1);
+                        }
+
+                        if (vertices.length >= 9 && indices.length >= 3) {
+                            const meshGeom = new THREE.BufferGeometry();
+                            meshGeom.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+                            meshGeom.setIndex(indices);
+                            meshGeom.computeVertexNormals();
+
+                            const meshMat = new THREE.MeshPhongMaterial({
+                                color: 0x1a3a2a,
+                                emissive: 0x0a1a10,
+                                specular: 0x223322,
+                                shininess: 5,
+                                transparent: true,
+                                opacity: 0.85,
+                                side: THREE.DoubleSide
+                            });
+                            landGroup.add(new THREE.Mesh(meshGeom, meshMat));
+                        }
+                    });
+                });
+
+                // Also draw country borders for more detail
+                if (topology.objects.countries) {
+                    const countries = topojson.feature(topology, topology.objects.countries);
+                    countries.features.forEach(feature => {
+                        const geom = feature.geometry;
+                        if (!geom) return;
+                        const polygons = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+                        polygons.forEach(polygon => {
+                            polygon.forEach(ring => {
+                                const points = [];
+                                for (let i = 0; i < ring.length; i++) {
+                                    const [lon, lat] = ring[i];
+                                    points.push(latLonToVec3(lat, lon, landR * 1.0005));
+                                }
+                                const lineGeom = new THREE.BufferGeometry().setFromPoints(points);
+                                const lineMat = new THREE.LineBasicMaterial({
+                                    color: 0x3a5a4a,
+                                    transparent: true,
+                                    opacity: 0.25
+                                });
+                                landGroup.add(new THREE.Line(lineGeom, lineMat));
+                            });
+                        });
+                    });
+                }
+
+                document.getElementById('loading').style.display = 'none';
+            })
+            .catch(err => {
+                console.error('Failed to load land data:', err);
+                document.getElementById('loading').textContent = 'Failed to load map data. Globe still works!';
+                setTimeout(() => { document.getElementById('loading').style.display = 'none'; }, 3000);
+
+                // Fallback: draw graticule so globe isn't blank
+                const graticuleMat = new THREE.LineBasicMaterial({ color: 0x334488, transparent: true, opacity: 0.15 });
+                for (let lat = -80; lat <= 80; lat += 20) {
+                    const pts = [];
+                    for (let lon = -180; lon <= 180; lon += 2) {
+                        pts.push(latLonToVec3(lat, lon, globeRadius * 1.001));
+                    }
+                    landGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), graticuleMat));
+                }
+                for (let lon = -180; lon < 180; lon += 30) {
+                    const pts = [];
+                    for (let lat = -90; lat <= 90; lat += 2) {
+                        pts.push(latLonToVec3(lat, lon, globeRadius * 1.001));
+                    }
+                    landGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), graticuleMat));
+                }
+            });
+
+        // ── Subtle graticule on top ──
+        const graticuleMat = new THREE.LineBasicMaterial({ color: 0x223355, transparent: true, opacity: 0.08 });
+        for (let lat = -60; lat <= 60; lat += 30) {
+            const pts = [];
+            for (let lon = -180; lon <= 180; lon += 3) {
+                pts.push(latLonToVec3(lat, lon, globeRadius * 1.0015));
+            }
+            landGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), graticuleMat));
+        }
+
+        // ── City markers ──
+        const cityColors = {
+            'Melbourne': 0xff6b6b, 'Bangkok': 0xffd93d, 'Stockholm': 0x6bcb77,
+            'Gdańsk': 0x4d96ff, 'Kraków': 0xff922b, 'Warsaw': 0xcc5de8,
+            'Ljubljana': 0x20c997, 'Sarajevo': 0xf06595, 'London': 0x748ffc
+        };
+
+        Object.entries(cities).forEach(([name, { lat, lon }]) => {
+            const pos = latLonToVec3(lat, lon, globeRadius * 1.005);
+
+            // Dot
+            const dotGeom = new THREE.SphereGeometry(0.015, 16, 16);
+            const dotMat = new THREE.MeshBasicMaterial({ color: cityColors[name] || 0x60a5fa });
+            const dot = new THREE.Mesh(dotGeom, dotMat);
+            dot.position.copy(pos);
+            markerGroup.add(dot);
+
+            // Glow ring
+            const ringGeom = new THREE.RingGeometry(0.018, 0.028, 32);
+            const ringMat = new THREE.MeshBasicMaterial({
+                color: cityColors[name] || 0x60a5fa,
+                transparent: true, opacity: 0.4, side: THREE.DoubleSide
+            });
+            const ring = new THREE.Mesh(ringGeom, ringMat);
+            ring.position.copy(pos);
+            ring.lookAt(new THREE.Vector3(0, 0, 0));
+            markerGroup.add(ring);
+
+            // Label
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 256; canvas.height = 64;
+            ctx.font = 'bold 28px -apple-system, sans-serif';
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.fillText(name, 128, 40);
+            const texture = new THREE.CanvasTexture(canvas);
+            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.85 });
+            const sprite = new THREE.Sprite(spriteMat);
+            sprite.position.copy(latLonToVec3(lat, lon, globeRadius * 1.06));
+            sprite.scale.set(0.25, 0.065, 1);
+            markerGroup.add(sprite);
+        });
+
+        // ── Arc paths ──
+        const legColors = [
+            0xff6b6b, 0xffd93d, 0x6bcb77, 0x4d96ff,
+            0xff922b, 0xcc5de8, 0x20c997, 0xf06595, 0x748ffc
+        ];
+
+        function createArc(fromCity, toCity, color, arcHeight) {
+            const from = cities[fromCity], to = cities[toCity];
+            const start = latLonToVec3(from.lat, from.lon, globeRadius * 1.003);
+            const end = latLonToVec3(to.lat, to.lon, globeRadius * 1.003);
+            const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+            const dist = start.distanceTo(end);
+            mid.normalize().multiplyScalar(globeRadius + arcHeight * dist);
+            const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+            const points = curve.getPoints(80);
+            const geom = new THREE.BufferGeometry().setFromPoints(points);
+            const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7, linewidth: 2 });
+            return new THREE.Line(geom, mat);
+        }
+
+        legs.forEach((leg, i) => {
+            const height = leg.type === 'flight' ? 0.35 : leg.type === 'short' ? 0.2 : 0.12;
+            const arc = createArc(leg.from, leg.to, legColors[i], height);
+            arc.userData = { legIndex: i };
+            arcGroup.add(arc);
+        });
+
+        // ── Animated travel dots ──
+        const travelDots = [];
+        legs.forEach((leg, i) => {
+            const from = cities[leg.from], to = cities[leg.to];
+            const start = latLonToVec3(from.lat, from.lon, globeRadius * 1.003);
+            const end = latLonToVec3(to.lat, to.lon, globeRadius * 1.003);
+            const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+            const dist = start.distanceTo(end);
+            const height = leg.type === 'flight' ? 0.35 : leg.type === 'short' ? 0.2 : 0.12;
+            mid.normalize().multiplyScalar(globeRadius + height * dist);
+            const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+            const dotGeom = new THREE.SphereGeometry(0.008, 8, 8);
+            const dotMat = new THREE.MeshBasicMaterial({ color: legColors[i] });
+            const dot = new THREE.Mesh(dotGeom, dotMat);
+            scene.add(dot);
+            travelDots.push({ dot, curve, speed: 0.15 + Math.random() * 0.1, offset: i * 0.3 });
+        });
+
+        // ── Stars ──
+        const starsGeom = new THREE.BufferGeometry();
+        const starPos = [];
+        for (let i = 0; i < 2000; i++) {
+            starPos.push((Math.random()-0.5)*100, (Math.random()-0.5)*100, (Math.random()-0.5)*100);
+        }
+        starsGeom.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+        scene.add(new THREE.Points(starsGeom, new THREE.PointsMaterial({ color: 0xffffff, size: 0.08, transparent: true, opacity: 0.6 })));
+
+        // ── Mouse / touch controls ──
+        let isDragging = false, previousMouse = { x: 0, y: 0 };
+        let rotationVelocity = { x: 0, y: 0 };
+        let targetRotation = { x: 0.3, y: -0.5 };
+        let autoRotate = true;
+
+        renderer.domElement.addEventListener('mousedown', e => {
+            isDragging = true; autoRotate = false;
+            previousMouse = { x: e.clientX, y: e.clientY };
+        });
+        renderer.domElement.addEventListener('mousemove', e => {
+            if (!isDragging) return;
+            const dx = e.clientX - previousMouse.x, dy = e.clientY - previousMouse.y;
+            targetRotation.y += dx * 0.005;
+            targetRotation.x += dy * 0.005;
+            targetRotation.x = Math.max(-Math.PI/2, Math.min(Math.PI/2, targetRotation.x));
+            rotationVelocity = { x: dy * 0.005, y: dx * 0.005 };
+            previousMouse = { x: e.clientX, y: e.clientY };
+        });
+        renderer.domElement.addEventListener('mouseup', () => { isDragging = false; });
+        renderer.domElement.addEventListener('mouseleave', () => { isDragging = false; });
+
+        renderer.domElement.addEventListener('touchstart', e => {
+            isDragging = true; autoRotate = false;
+            previousMouse = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        });
+        renderer.domElement.addEventListener('touchmove', e => {
+            if (!isDragging) return; e.preventDefault();
+            const dx = e.touches[0].clientX - previousMouse.x, dy = e.touches[0].clientY - previousMouse.y;
+            targetRotation.y += dx * 0.005;
+            targetRotation.x += dy * 0.005;
+            targetRotation.x = Math.max(-Math.PI/2, Math.min(Math.PI/2, targetRotation.x));
+            previousMouse = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }, { passive: false });
+        renderer.domElement.addEventListener('touchend', () => { isDragging = false; });
+
+        renderer.domElement.addEventListener('wheel', e => {
+            camera.position.z = Math.max(1.8, Math.min(8, camera.position.z + e.deltaY * 0.002));
+        });
+
+        // ── Focus on leg ──
+        function focusLeg(index) {
+            const leg = legs[index];
+            const from = cities[leg.from], to = cities[leg.to];
+            const midLat = (from.lat + to.lat) / 2, midLon = (from.lon + to.lon) / 2;
+            const theta = (midLon + 180) * Math.PI / 180;
+            targetRotation.x = midLat * Math.PI / 180;
+            targetRotation.y = -theta + Math.PI;
+            autoRotate = false;
+
+            document.querySelectorAll('.leg').forEach(el => el.classList.remove('active'));
+            document.querySelector(`.leg[data-index="${index}"]`)?.classList.add('active');
+
+            arcGroup.children.forEach((arc, i) => { arc.material.opacity = i === index ? 1.0 : 0.2; });
+            setTimeout(() => { arcGroup.children.forEach(arc => { arc.material.opacity = 0.7; }); }, 3000);
+        }
+
+        // ── Animation loop ──
+        const clock = new THREE.Clock();
+        function animate() {
+            requestAnimationFrame(animate);
+            const elapsed = clock.getElapsedTime();
+
+            if (autoRotate) targetRotation.y += 0.001;
+
+            if (!isDragging) {
+                rotationVelocity.x *= 0.95;
+                rotationVelocity.y *= 0.95;
+                targetRotation.x += rotationVelocity.x * 0.1;
+                targetRotation.y += rotationVelocity.y * 0.1;
+            }
+
+            globe.rotation.x += (targetRotation.x - globe.rotation.x) * 0.05;
+            globe.rotation.y += (targetRotation.y - globe.rotation.y) * 0.05;
+
+            // Sync all groups to globe rotation
+            landGroup.rotation.x = globe.rotation.x;
+            landGroup.rotation.y = globe.rotation.y;
+            markerGroup.rotation.x = globe.rotation.x;
+            markerGroup.rotation.y = globe.rotation.y;
+            arcGroup.rotation.x = globe.rotation.x;
+            arcGroup.rotation.y = globe.rotation.y;
+
+            travelDots.forEach(({ dot, curve, speed, offset }) => {
+                const t = ((elapsed * speed + offset) % 2) / 2;
+                const pos = curve.getPoint(t);
+                pos.applyEuler(new THREE.Euler(globe.rotation.x, globe.rotation.y, 0, 'XYZ'));
+                dot.position.copy(pos);
+            });
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Start with Europe in view
+        targetRotation.x = 0.6;
+        targetRotation.y = -0.3;
+    })();
+    </script>
+</body>
+</html>
